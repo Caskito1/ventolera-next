@@ -1,7 +1,7 @@
 // scripts/audioStatus.js
 //
-// Estado del audio por tema. Read-only: no escribe en Firestore ni en Storage.
-// Cruza tres fuentes:
+// Estado del audio por tema. Read-only sobre Firestore y Storage: no escribe
+// en la base ni en el bucket. Cruza tres fuentes:
 //   1. Firestore `temas` (qué temas existen y cuáles tienen `audio`).
 //   2. Storage `audio/` (qué objetos hay realmente y si el doc los referencia).
 //   3. Opcional: una carpeta local con los mp3/m4a pendientes de subir.
@@ -9,47 +9,43 @@
 // Uso:
 //   npm run audio:status                          (solo Firestore + Storage)
 //   npm run audio:status -- --dir "D:\mp3"        (agrega la carpeta local)
-//   npm run audio:status -- --out docs/x.md       (cambia el destino, default docs/estado-audio.md)
+//   npm run audio:status -- --out docs/x.md       (cambia el destino)
+//   npm run audio:status -- --manifest --dir "D:\mp3"
+//        Recalcula y reescribe SOLO el bloque generado del manifiesto
+//        (`docs/operacion/repertorio-activo.md` del repo padre).
 //
 import admin from "firebase-admin";
-import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync } from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { STORAGE_BUCKET } from "../lib/storage.js";
-import { slugify } from "../lib/slug.js";
+import {
+  ESTADO_START,
+  ESTADO_END,
+  parseManifest,
+  resolveFiles,
+  evaluateRows,
+  buildEstadoBlock,
+  replaceEstadoBlock,
+} from "./manifest.js";
 
-const AUDIO_EXTENSIONS = [".mp3", ".m4a"];
+const APP = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."); // VentoleraApp/
+const PARENT = path.resolve(APP, ".."); // opencode-VentoleraApp/
+const DEFAULT_MANIFEST = path.join(PARENT, "docs", "operacion", "repertorio-activo.md");
+const DEFAULT_OUT = path.join(PARENT, "docs", "operacion", "estado-audio.md");
 
 function parseArgs(argv) {
-  const args = { dir: null, out: "docs/estado-audio.md" };
+  const args = { dir: null, out: DEFAULT_OUT, manifest: null };
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--dir") args.dir = argv[(i += 1)] ?? null;
-    else if (argv[i] === "--out") args.out = argv[(i += 1)] ?? args.out;
+    const arg = argv[i];
+    if (arg === "--dir") args.dir = argv[(i += 1)] ?? null;
+    else if (arg === "--out") args.out = argv[(i += 1)] ?? args.out;
+    else if (arg === "--manifest") args.manifest = DEFAULT_MANIFEST;
+    else if (arg.startsWith("--manifest=")) {
+      args.manifest = path.resolve(argv[i].slice("--manifest=".length));
+    }
   }
   return args;
-}
-
-function listLocalFiles(dir) {
-  const found = [];
-  const walk = (current) => {
-    for (const entry of readdirSync(current, { withFileTypes: true })) {
-      const full = path.join(current, entry.name);
-      if (entry.isDirectory()) {
-        walk(full);
-        continue;
-      }
-      const ext = path.extname(entry.name).toLowerCase();
-      found.push({
-        file: full,
-        name: entry.name,
-        ext,
-        supported: AUDIO_EXTENSIONS.includes(ext),
-        sizeBytes: statSync(full).size,
-        slug: slugify(path.basename(entry.name, ext)),
-      });
-    }
-  };
-  walk(dir);
-  return found;
 }
 
 const formatMb = (bytes) =>
@@ -62,30 +58,17 @@ function formatDate(value) {
   return date.toISOString().slice(0, 10);
 }
 
-async function main() {
-  const { dir, out } = parseArgs(process.argv.slice(2));
-
-  const serviceAccount = JSON.parse(
-    readFileSync("./serviceAccountKey.json", "utf-8")
-  );
-  admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
-
+async function loadFirestore() {
   const db = admin.firestore();
-  const bucket = admin.storage().bucket(STORAGE_BUCKET);
-
-  // 1. Firestore
   const temasSnap = await db.collection("temas").get();
-  const temas = temasSnap.docs.map((doc) => {
-    const data = doc.data() ?? {};
-    return {
-      slug: doc.id,
-      tema: data.tema ?? doc.id,
-      disco: data.disco ?? "",
-      audio: data.audio ?? null,
-    };
-  });
+  const temas = new Map(
+    temasSnap.docs.map((doc) => [doc.id, doc.data() ?? {}])
+  );
+  return temas;
+}
 
-  // 2. Storage
+async function loadObjects() {
+  const bucket = admin.storage().bucket(STORAGE_BUCKET);
   const [files] = await bucket.getFiles({ prefix: "audio/" });
   const objects = new Map();
   for (const file of files) {
@@ -95,25 +78,93 @@ async function main() {
       updated: metadata?.updated ?? null,
     });
   }
+  return objects;
+}
+
+async function runManifestMode({ dir, manifest }) {
+  const temas = await loadFirestore();
+  const objects = await loadObjects();
+
+  const parsed = parseManifest(manifest);
+  if (parsed.errors.length > 0) {
+    for (const error of parsed.errors) {
+      console.error(`manifiesto ${parsed.filePath}:${error.line} — ${error.message}`);
+    }
+    process.exit(1);
+  }
+
+  let extra = [];
+  if (dir) {
+    ({ extra } = resolveFiles(dir, parsed.rows));
+  }
+
+  const evaluated = evaluateRows(parsed.rows, temas, objects);
+  const block = buildEstadoBlock({
+    rows: evaluated,
+    temas,
+    extra,
+  });
+
+  const text = readFileSync(parsed.filePath, "utf-8");
+  const updated = replaceEstadoBlock(text, block);
+  writeFileSync(parsed.filePath, updated, "utf-8");
+
+  const count = (state) =>
+    evaluated.filter((row) => row.scope === "activo" && row.state === state).length;
+  const activo = parsed.activo.length;
+  const otros =
+    activo -
+    count("cargado") -
+    count("cargado (sin metadatos)") -
+    count("pendiente") -
+    count("recargar") -
+    count("sin tema");
+
+  console.log(
+    `Manifiesto: ${parsed.filePath} · activos: ${activo} · mantenimiento: ${parsed.mantenimiento.length}`
+  );
+  console.log(`Bloque ${ESTADO_START} … ${ESTADO_END} actualizado.`);
+  console.log(
+    `Repertorio: cargados ${count("cargado")} · sin metadatos ${count(
+      "cargado (sin metadatos)"
+    )} · pendientes ${count("pendiente")} · recargar ${count("recargar")} · sin tema ${count(
+      "sin tema"
+    )} · otros ${otros}`
+  );
+  if (dir) console.log(`Carpeta local: ${dir} · archivos sin fila: ${extra.length}`);
+}
+
+async function runReportMode({ dir, out }) {
+  const temas = await loadFirestore();
+  // 2. Storage
+  const objects = await loadObjects();
+
+  const temaRows = [...temas.entries()].map(([slug, data]) => ({
+    slug,
+    tema: data.tema ?? slug,
+    disco: data.disco ?? "",
+    audio: data.audio ?? null,
+  }));
 
   const referenced = new Set(
-    temas.map((tema) => tema.audio?.storagePath).filter(Boolean)
+    temaRows.map((tema) => tema.audio?.storagePath).filter(Boolean)
   );
 
   // 3. Carpeta local (opcional)
   let local = null;
   if (dir) {
-    local = listLocalFiles(dir);
+    local = resolveFiles(dir, []);
   }
+  const localFiles = local ? local.files : [];
   const localBySlug = new Map();
   const duplicates = [];
-  for (const item of local ?? []) {
+  for (const item of localFiles) {
     if (!item.supported) continue;
     if (localBySlug.has(item.slug)) duplicates.push(item);
     localBySlug.set(item.slug, item);
   }
 
-  const rows = temas
+  const rows = temaRows
     .map((tema) => {
       const storagePath = tema.audio?.storagePath ?? null;
       const object = storagePath ? objects.get(storagePath) ?? null : null;
@@ -133,10 +184,10 @@ async function main() {
     ([name]) => !referenced.has(name)
   );
 
-  const unmatched = (local ?? []).filter(
-    (item) => item.supported && !temas.some((tema) => tema.slug === item.slug)
+  const unmatched = localFiles.filter(
+    (item) => item.supported && !temas.has(item.slug)
   );
-  const unsupported = (local ?? []).filter((item) => !item.supported);
+  const unsupported = localFiles.filter((item) => !item.supported);
 
   const conAudio = rows.filter((row) => row.state === "con audio").length;
   const faltaSubir = rows.filter((row) => row.state === "falta subir").length;
@@ -160,7 +211,7 @@ async function main() {
   lines.push(`- Objetos en Storage: **${objects.size}** · huérfanos: **${orphans.length}**`);
   if (local) {
     lines.push(
-      `- Archivos locales: **${local.length}** · pendientes de subir: **${faltaSubir}** · sin tema: **${unmatched.length}** · formato no soportado: **${unsupported.length}**`
+      `- Archivos locales: **${localFiles.length}** · pendientes de subir: **${faltaSubir}** · sin tema: **${unmatched.length}** · formato no soportado: **${unsupported.length}**`
     );
   }
   lines.push("");
@@ -241,9 +292,25 @@ async function main() {
   console.log(`Temas: ${rows.length} · con audio: ${conAudio} · falta subir: ${faltaSubir} · sin audio: ${sinAudio}`);
   console.log(`Objetos en Storage: ${objects.size} · huérfanos: ${orphans.length}`);
   if (local) {
-    console.log(`Archivos locales: ${local.length} · sin tema: ${unmatched.length} · no soportados: ${unsupported.length}`);
+    console.log(`Archivos locales: ${localFiles.length} · sin tema: ${unmatched.length} · no soportados: ${unsupported.length}`);
   }
   console.log(`Reporte escrito en ${outPath}`);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+
+  const serviceAccount = JSON.parse(
+    readFileSync(path.join(APP, "serviceAccountKey.json"), "utf-8")
+  );
+  admin.initializeApp({ credential: admin.credential.cert(serviceAccount) });
+
+  if (args.manifest) {
+    await runManifestMode({ dir: args.dir, manifest: args.manifest });
+    return;
+  }
+
+  await runReportMode({ dir: args.dir, out: args.out });
 }
 
 main().catch((error) => {
