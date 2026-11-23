@@ -55,7 +55,7 @@ export function parseManifest(filePath) {
     if (line.startsWith("#")) {
       const heading = line.replace(/^#+\s*/, "");
       if (/^repertorio activo/i.test(heading)) scope = "activo";
-      else if (/^mantenimiento/i.test(heading)) scope = "mantenimiento";
+      else if (/^(mantenimiento|fuera del repertorio)/i.test(heading)) scope = "mantenimiento";
       else scope = null;
       continue;
     }
@@ -339,7 +339,7 @@ export function buildEstadoBlock({ rows, temas, extra, generatedAt = new Date() 
   for (const row of activoRows) lines.push(tableRow(row));
 
   lines.push("");
-  lines.push("### Mantenimiento");
+  lines.push("### Fuera del repertorio");
   lines.push("");
   lines.push("| Tema | Tipo | Estado | Subido | Tamaño | Archivo local |");
   lines.push("| --- | --- | --- | --- | --- | --- |");
