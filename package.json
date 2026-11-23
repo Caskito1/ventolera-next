@@ -9,7 +9,9 @@
     "start": "next start",
     "lint": "eslint .",
     "upload:partituras": "node scripts/uploadPartituras.js",
-    "upload:tostorage": "node scripts/uploadToStorage.js"
+    "upload:tostorage": "node scripts/uploadToStorage.js",
+    "audio:status": "node scripts/audioStatus.js",
+    "audio:upload": "node scripts/uploadAudio.js"
   },
   "dependencies": {
     "dotenv": "^17.2.3",
