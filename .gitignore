@@ -45,3 +45,6 @@ next-env.d.ts
 # Firebase Admin
 serviceAccountKey.json
 .env
+
+# Estado local de scripts (inventario/migración)
+.state/
