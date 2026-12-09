@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 function FavoriteButton({ partitura, favorites, animatingId, onToggleFavorite }) {
-  const disabled = !partitura?.driveFileId;
+  const disabled = !partitura?.storagePath;
   const isFav = favorites.includes(partitura?.id);
 
   return (
@@ -35,14 +35,14 @@ function FavoriteButton({ partitura, favorites, animatingId, onToggleFavorite })
 }
 
 function DownloadButton({ partitura, downloadingId, onDownload }) {
-  const downloading = downloadingId === partitura.driveFileId;
+  const downloading = downloadingId === partitura.id;
 
   return (
     <button
       type="button"
       onClick={(e) => {
         e.stopPropagation();
-        onDownload(partitura.driveFileId, partitura.tema);
+        onDownload(partitura);
       }}
       disabled={downloading}
       title="Descargar PDF"
@@ -173,7 +173,7 @@ export default function TemaRow({
           )}
 
           {single &&
-            (single.driveFileId ? (
+            (single.storagePath ? (
               <DownloadButton
                 partitura={single}
                 downloadingId={downloadingId}
@@ -256,12 +256,12 @@ export default function TemaRow({
                     <span className="text-sm truncate">
                       {partitura.instrumento}
                     </span>
-                    {!partitura.driveFileId && (
+                    {!partitura.storagePath && (
                       <span className="text-xs text-gray-400">sin PDF</span>
                     )}
                   </div>
 
-                  {partitura.driveFileId ? (
+                  {partitura.storagePath ? (
                     <DownloadButton
                       partitura={partitura}
                       downloadingId={downloadingId}

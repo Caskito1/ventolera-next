@@ -32,30 +32,41 @@ export default function PartiturasTab({ userData, favorites, setFavorites }) {
   const [downloadingAudioSlug, setDownloadingAudioSlug] = useState(null);
   const audioRef = useRef(null);
 
-  const handleDownload = async (fileId, fileName) => {
+  const handleDownload = async (partitura) => {
+    if (!partitura?.id) return;
+
     try {
-      setDownloadingId(fileId);
+      setDownloadingId(partitura.id);
 
       const token = await auth.currentUser?.getIdToken();
       if (!token) return;
 
-      const response = await fetch(
-        `/api/downloadpdf?fileId=${fileId}&download=1`,
+      const res = await fetch(
+        `/api/partituras/url?partituraId=${encodeURIComponent(
+          partitura.id
+        )}&download=1`,
         { headers: { Authorization: `Bearer ${token}` } }
       );
 
-      const blob = await response.blob();
+      const data = await res.json().catch(() => null);
 
-      const url = window.URL.createObjectURL(blob);
+      if (!res.ok || !data?.url) {
+        console.error(
+          "No se pudo descargar la partitura:",
+          data?.error ?? res.status
+        );
+        return;
+      }
+
+      // La URL firmada trae `response-content-disposition: attachment`.
       const a = document.createElement("a");
-      a.href = url;
-      a.download = `${fileName}.pdf`;
+      a.href = data.url;
+      a.rel = "noopener";
       document.body.appendChild(a);
       a.click();
       a.remove();
-      window.URL.revokeObjectURL(url);
     } catch (error) {
-      console.error("Error descargando:", error);
+      console.error("Error descargando la partitura:", error?.message);
     } finally {
       setDownloadingId(null);
     }
@@ -248,6 +259,10 @@ export default function PartiturasTab({ userData, favorites, setFavorites }) {
         <UploadPartituraModal
           onClose={() => setShowUploadModal(false)}
           instrumentos={userData.subrol}
+          onRefresh={async () => {
+            await refetch();
+            await refetchTemas();
+          }}
           onUploadSuccess={async () => {
             await refetch();
             await refetchTemas();
