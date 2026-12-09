@@ -48,3 +48,6 @@ serviceAccountKey.json
 
 # Estado local de scripts (inventario/migración)
 .state/
+
+# Backups locales de la migración de partituras
+backups/

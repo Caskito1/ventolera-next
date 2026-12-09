@@ -11,7 +11,8 @@
     "upload:partituras": "node scripts/uploadPartituras.js",
     "upload:tostorage": "node scripts/uploadToStorage.js",
     "audio:status": "node scripts/audioStatus.js",
-    "audio:upload": "node scripts/uploadAudio.js"
+    "audio:upload": "node scripts/uploadAudio.js",
+    "partituras:migrate": "node scripts/migratePartiturasToStorage.js"
   },
   "dependencies": {
     "dotenv": "^17.2.3",
